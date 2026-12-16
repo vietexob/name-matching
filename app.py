@@ -309,9 +309,9 @@ def predict_batch() -> Dict:
                 pair = pairs[i] if isinstance(pairs[i], dict) else {}
                 results.append(
                     {
-                        "error": error_info["error"]
-                        if error_info
-                        else "Validation failed",
+                        "error": (
+                            error_info["error"] if error_info else "Validation failed"
+                        ),
                         "ft_no": error_info["ft_no"] if error_info else None,
                         "name_x": pair.get("CUST_NAME", ""),
                         "name_y": pair.get("COUNTERPART_NAME", ""),

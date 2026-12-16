@@ -1,4 +1,5 @@
 """Unit test base"""
+
 import pytest
 
 from name_matching.config import read_config

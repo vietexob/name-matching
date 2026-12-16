@@ -12,12 +12,11 @@ import numpy as np
 import pandas as pd
 import structlog
 from all_minilm_l6_v2 import get_model_path
+from config import read_config
+from log.logging import configure_structlog
 from pyvis.network import Network
 from sentence_transformers import SentenceTransformer
 from tqdm import tqdm
-
-from config import read_config
-from log.logging import configure_structlog
 from utils.cli import basic_argparser
 from utils.utils import (
     eval_er_pairwise,
