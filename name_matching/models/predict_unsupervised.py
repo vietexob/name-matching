@@ -12,18 +12,17 @@ import numpy as np
 import pandas as pd
 import structlog
 from all_minilm_l6_v2 import get_model_path
-from config import read_config
-from log.logging import configure_structlog
 from pyvis.network import Network
 from sentence_transformers import SentenceTransformer
 from tqdm import tqdm
-from utils.cli import basic_argparser
-from utils.utils import (
+
+from name_matching.config import read_config
+from name_matching.log.logging import configure_structlog
+from name_matching.utils.cli import basic_argparser
+from name_matching.utils.utils import (
     eval_er_pairwise,
-    get_clean_names,
     get_idf_vectors,
     plot_cluster_distribution,
-    preprocess_names,
     process_df_names,
 )
 
@@ -262,13 +261,6 @@ def main():
         action="store_true",
     )
     optional.add_argument(
-        "--is-prod",
-        help="Use production txn or synthetic data",
-        default=False,
-        required=False,
-        action="store_true",
-    )
-    optional.add_argument(
         "--frac",
         help="Sample fraction of the synthetic names",
         default=0.25,
@@ -286,14 +278,12 @@ def main():
     logger.info("INFERENCE_PIPELINE_FOR_ENTITY_RESOLUTION")
 
     # Load the filenames
-    filename_txn_data = config["DATAPATH.RAW"]["PROD_TXN_DATA"]
     filename_synth_names = config["DATAPATH.RAW"]["SYNTH_NAMES"]
     filename_network_graphml = config["MODELPATH"]["FILENAME_NETWORK_GRAPHML"]
     filename_ent_res_graph = config["FIGUREPATH"]["FILENAME_ENT_RES_GRAPH"]
     filename_confusion_matrix = config["FIGUREPATH"]["FIGURE_CONFUSION_MATRIX"]
     filename_cluster_distribution = config["FIGUREPATH"]["FIGURE_CLUSTER_DISTRIBUTION"]
-    filename_canonical_names = config["DATAPATH.PROCESSED"]["FILENAME_NAMES_CANONICAL"]
-    # model_sentence_transformers = config["MODELPATH"]["MODEL_SENTENCE_TRANSFORMERS"]
+    config["DATAPATH.PROCESSED"]["FILENAME_NAMES_CANONICAL"]
 
     # Load the variable names
     std_name_col = config["DATA.COLUMNS"]["STD_NAME_COL"]
@@ -302,51 +292,22 @@ def main():
     ground_truth_col = config["DATA.COLUMNS"]["GROUND_TRUTH_COL"]
     predicted_col = config["DATA.COLUMNS"]["PREDICTED_COL"]
 
-    if args.is_prod:
-        # Load the raw txn data (production)
-        logger.info("USING_PRODUCTION_TXNS")
-        logger.info("LOADING_TXN_DATA", path=filename_txn_data)
-        df_txn = pd.read_csv(filename_txn_data)
-        logger.info("TXN_DF", df="df_txn", shape=df_txn.shape)
+    # Load the synthetic name data
+    logger.info("USING_SYNTHETIC_DATA")
+    logger.info("LOADING_SYNTHETIC_NAMES_DATA", path=filename_synth_names)
+    df_names = pd.read_csv(filename_synth_names)
 
-        # Preprocess the names (for clustering)
-        df_processed = process_df_names(
-            # full_name_col="counterparty_name",
-            full_name_col="counterparty_bank_nm",
-            std_name_col=std_name_col,
-            df_names=df_txn,
-        )
-        logger.info("PROCESSED_DF", df="df_processed", shape=df_processed.shape)
+    # Sample a fraction of the synthetic data
+    df_names = df_names.sample(frac=args.frac, ignore_index=True)
+    logger.info("SYNTH_NAME_DF", df="df_names", shape=df_names.shape)
 
-        # Preprocess the names (for mapping to original txns)
-        # std_names = preprocess_names(df_txn["counterparty_name"].tolist())
-        std_names = preprocess_names(df_txn["counterparty_bank_nm"].tolist())
-        df_txn[std_name_col] = std_names
+    df_processed = process_df_names(
+        full_name_col="ALIAS", std_name_col=std_name_col, df_names=df_names
+    )
+    logger.info("PROCESSED_DF", df="df_processed", shape=df_processed.shape)
 
-        # Remove rows with empty names post-processing
-        df_txn = df_txn[df_txn[std_name_col] != ""]
-        logger.info("TXN_DF", df="df_txn", shape=df_txn.shape)
-
-        all_names = df_processed[std_name_col].tolist()
-        clean_names = get_clean_names(all_names)
-        assert len(all_names) == len(clean_names)
-    else:
-        # Load the synthetic name data
-        logger.info("USING_SYNTHETIC_DATA")
-        logger.info("LOADING_SYNTHETIC_NAMES_DATA", path=filename_synth_names)
-        df_names = pd.read_csv(filename_synth_names)
-
-        # Sample a fraction of the synthetic data
-        df_names = df_names.sample(frac=args.frac, ignore_index=True)
-        logger.info("SYNTH_NAME_DF", df="df_names", shape=df_names.shape)
-
-        df_processed = process_df_names(
-            full_name_col="ALIAS", std_name_col=std_name_col, df_names=df_names
-        )
-        logger.info("PROCESSED_DF", df="df_processed", shape=df_processed.shape)
-
-        all_names = df_processed[std_name_col].tolist()
-        clean_names = all_names
+    all_names = df_processed[std_name_col].tolist()
+    clean_names = all_names
 
     # Compute IDF weights over the (standardized) corpus
     idf = get_idf_vectors(clean_names)
@@ -396,80 +357,67 @@ def main():
     # Build the output mapping based on community clusters
     mapping = get_name_mapping(G, communities)
 
-    if args.is_prod:
-        # Create the canonical name column in the original txn dataframe
-        # Use .get(name, name) as a fallback in case a name wasn't in the graph (because it's a singleton)
-        df_txn[canonical_name_col] = df_txn[std_name_col].map(
-            lambda x: mapping.get(x, x)
-        )
-        logger.info("TXN_DF", df="df_txn", shape=df_txn.shape)
+    df_processed[canonical_name_col] = df_processed[std_name_col].map(
+        lambda x: mapping.get(x, x)
+    )
+    logger.info("PROCESSED_DF", df="df_processed", shape=df_processed.shape)
 
-        # Save file to disk
-        # df_txn.to_excel(filename_canonical_names, index=False)
-        df_txn.to_csv(filename_canonical_names, index=False)
-        logger.info("SAVED_OUTPUT_TO", df="df_txn", path=filename_canonical_names)
-    else:
-        df_processed[canonical_name_col] = df_processed[std_name_col].map(
-            lambda x: mapping.get(x, x)
-        )
-        logger.info("PROCESSED_DF", df="df_processed", shape=df_processed.shape)
+    # Eval the mappings
+    # Plot the cluster distribution
+    plot_cluster_distribution(
+        df_processed,
+        full_name_col,
+        canonical_name_col,
+        filename_out=filename_cluster_distribution,
+    )
+    logger.info("FIGURE_SAVED_TO", path=filename_cluster_distribution)
 
-        # Eval the mappings
-        # Plot the cluster distribution
-        plot_cluster_distribution(
-            df_processed,
-            full_name_col,
-            canonical_name_col,
-            filename_out=filename_cluster_distribution,
-        )
-        logger.info("FIGURE_SAVED_TO", path=filename_cluster_distribution)
+    # Prepare data (mapping names to integer IDs)
+    df_processed[ground_truth_col] = (
+        df_processed[full_name_col].astype("category").cat.codes
+    )
+    df_processed[predicted_col] = (
+        df_processed[canonical_name_col].astype("category").cat.codes
+    )
 
-        # Prepare data (mapping names to integer IDs)
-        df_processed[ground_truth_col] = (
-            df_processed[full_name_col].astype("category").cat.codes
-        )
-        df_processed[predicted_col] = (
-            df_processed[canonical_name_col].astype("category").cat.codes
-        )
+    # Execute evaluation
+    results = eval_er_pairwise(
+        df_processed[ground_truth_col],
+        df_processed[predicted_col],
+        filename_out=filename_confusion_matrix,
+    )
+    logger.info("FIGURE_SAVED_TO", path=filename_confusion_matrix)
 
-        # Execute evaluation
-        results = eval_er_pairwise(
-            df_processed[ground_truth_col],
-            df_processed[predicted_col],
-            filename_out=filename_confusion_matrix,
-        )
-        logger.info("FIGURE_SAVED_TO", path=filename_confusion_matrix)
+    # Extract the metrics
+    pairwise_precision = results["Pairwise Precision"]
+    pairwise_recall = results["Pairwise Recall"]
+    pairwise_f1_score = results["Pairwise F1-score"]
+    ari = results["Adjusted Rand Index"]
+    nmi = results["Normalized Mutual Info"]
+    homogeneity = results["Homogeneity"]
+    completeness = results["Completeness"]
+    v_measure = results["V-measure"]
 
-        # Extract the metrics
-        pairwise_precision = results["Pairwise Precision"]
-        pairwise_recall = results["Pairwise Recall"]
-        pairwise_f1_score = results["Pairwise F1-score"]
-        ari = results["Adjusted Rand Index"]
-        nmi = results["Normalized Mutual Info"]
-        homogeneity = results["Homogeneity"]
-        completeness = results["Completeness"]
-        v_measure = results["V-measure"]
-
-        logger.info(
-            "PAIRWISE_PRECISION",
-            # dict="results",
-            precision=f"{round(pairwise_precision * 100, 2)}%",
-        )
-        logger.info(
-            "PAIRWISE_RECALL",
-            # dict="results",
-            recall=f"{round(pairwise_recall * 100, 2)}%",
-        )
-        logger.info(
-            "PAIRWISE_F1_SCORE",
-            # dict="results",
-            f1_score=f"{round(pairwise_f1_score * 100, 2)}%",
-        )
-        logger.info("ADJUSTED_RAND_INDEX", ari=f"{round(ari, 4)}")
-        logger.info("NORMALIZED_MUTUAL_INFO", nmi=f"{round(nmi, 4)}")
-        logger.info("HOMOGENEITY_SCORE", homogeneity=f"{round(homogeneity, 4)}")
-        logger.info("COMPLETENESS_SCORE", completeness=f"{round(completeness, 4)}")
-        logger.info("V_MEASURE_SCORE", v_measure=f"{round(v_measure, 4)}")
+    logger.info(
+        "PAIRWISE_PRECISION",
+        # dict="results",
+        precision=f"{round(pairwise_precision * 100, 2)}%",
+    )
+    logger.info(
+        "PAIRWISE_RECALL",
+        # dict="results",
+        recall=f"{round(pairwise_recall * 100, 2)}%",
+    )
+    logger.info(
+        "PAIRWISE_F1_SCORE",
+        # dict="results",
+        f1_score=f"{round(pairwise_f1_score * 100, 2)}%",
+    )
+    logger.info("ADJUSTED_RAND_INDEX", ari=f"{round(ari, 4)}")
+    logger.info("NORMALIZED_MUTUAL_INFO", nmi=f"{round(nmi, 4)}")
+    logger.info("HOMOGENEITY_SCORE", homogeneity=f"{round(homogeneity, 4)}")
+    logger.info("COMPLETENESS_SCORE", completeness=f"{round(completeness, 4)}")
+    logger.info("V_MEASURE_SCORE", v_measure=f"{round(v_measure, 4)}")
 
     # Compute the time elapsed
     end_time = time.time()
